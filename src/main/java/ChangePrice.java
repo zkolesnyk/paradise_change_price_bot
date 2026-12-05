@@ -28,7 +28,12 @@ public class ChangePrice {
     // SKU column indexes differ per file.
     private static final int DATA_SKU_COLUMN = 0;
     private static final int SITE_SKU_COLUMN = 0;
-    private static final int CRM_SKU_COLUMN = 11;
+
+    // CRM column headers — CRM reorders/inserts columns from time to time,
+    // so we look them up by header name in the first row instead of hard-coding indexes.
+    private static final String CRM_SKU_HEADER = "Артикул";
+    private static final String CRM_PRICE_HEADER = "Ціна";
+    private static final String CRM_DESCRIPTION_HEADER = "Опис";
 
     private static final List<Product> productList = Bot.getProductList();
 
@@ -70,9 +75,19 @@ public class ChangePrice {
         XSSFSheet productsSheet = productsWorkbook.getSheetAt(0);
         XSSFSheet crmSheet = CRMWorkbook.getSheetAt(0);
 
+        // Resolve CRM columns by header, so a reorder in CRM does not silently overwrite the wrong column.
+        Map<String, Integer> crmHeaders = headerIndex(crmSheet);
+        int crmSkuColumn = requireColumn(crmHeaders, CRM_SKU_HEADER, "crm.xlsx");
+        int crmPriceColumn = requireColumn(crmHeaders, CRM_PRICE_HEADER, "crm.xlsx");
+        int crmDescriptionColumn = requireColumn(crmHeaders, CRM_DESCRIPTION_HEADER, "crm.xlsx");
+        log.info(String.format("CRM-колонки: %s=%d, %s=%d, %s=%d",
+                CRM_SKU_HEADER, crmSkuColumn,
+                CRM_PRICE_HEADER, crmPriceColumn,
+                CRM_DESCRIPTION_HEADER, crmDescriptionColumn));
+
         // Index target sheets by SKU once, so matching is O(1) per data row instead of a full re-scan.
         Map<String, List<XSSFRow>> siteIndex = indexBySku(productsSheet, SITE_SKU_COLUMN);
-        Map<String, List<XSSFRow>> crmIndex = indexBySku(crmSheet, CRM_SKU_COLUMN);
+        Map<String, List<XSSFRow>> crmIndex = indexBySku(crmSheet, crmSkuColumn);
         log.info(String.format("Проіндексовано: сайт — %d SKU, CRM — %d SKU", siteIndex.size(), crmIndex.size()));
 
         Random random = new Random();
@@ -190,8 +205,8 @@ public class ChangePrice {
                 }
                 String plainDescription = htmlToPlainText(description.toString());
                 for (XSSFRow rowCRM : crmRows) {
-                    getOrCreateCell(rowCRM, 14).setCellValue(sum);
-                    setString(rowCRM, 2, plainDescription);
+                    getOrCreateCell(rowCRM, crmPriceColumn).setCellValue(sum);
+                    setString(rowCRM, crmDescriptionColumn, plainDescription);
                     crmHits++;
                     crmDescriptionsUpdated++;
                 }
@@ -276,6 +291,40 @@ public class ChangePrice {
 
     private static String normalizeSku(XSSFCell cell) {
         return cell.toString().trim().replace(".0", "");
+    }
+
+    /**
+     * Reads the sheet's first row as a "header text -> column index" map.
+     * Lets us address CRM columns by name even when CRM inserts or reorders columns on export.
+     * On duplicate headers (CRM sometimes has two "Ціна"-like columns), the first wins.
+     */
+    private static Map<String, Integer> headerIndex(XSSFSheet sheet) {
+        Map<String, Integer> index = new HashMap<>();
+        XSSFRow header = sheet.getRow(0);
+        if (header == null) {
+            return index;
+        }
+        for (int c = 0; c < header.getLastCellNum(); c++) {
+            XSSFCell cell = header.getCell(c);
+            if (cell == null) {
+                continue;
+            }
+            String name = cell.toString().trim();
+            if (name.isEmpty()) {
+                continue;
+            }
+            index.putIfAbsent(name, c);
+        }
+        return index;
+    }
+
+    private static int requireColumn(Map<String, Integer> headers, String name, String file) {
+        Integer idx = headers.get(name);
+        if (idx == null) {
+            throw new IllegalStateException(
+                    "У " + file + " не знайдено колонку \"" + name + "\". Наявні заголовки: " + headers.keySet());
+        }
+        return idx;
     }
 
     /**
